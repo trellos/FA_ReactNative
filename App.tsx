@@ -17,9 +17,10 @@ import {
 } from './src/constellations';
 
 // ============================================================
-// Flip to false for shipping — removes the constellation picker.
-// When false, a random constellation launches (matches Unity).
-const DEBUG_MENU = true;
+// Debug picker is dev-only by construction; release builds launch a
+// random constellation (matches Unity). __DEV__ is false in release
+// bundles, so there is no manual flag to remember to flip before shipping.
+const DEBUG_MENU = __DEV__;
 // ============================================================
 
 export default function App() {

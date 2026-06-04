@@ -40,7 +40,8 @@ for behavior, geometry, and styling.
 - A tutorial hand animates anchor→target on the first segment only.
 
 ### Requirement deltas vs Unity
-- Keep the **"Connect stars"** instruction text.
+- **No instruction text** — the "Connect stars" caption was dropped to match the
+  reference video (the tutorial hand conveys the mechanic instead).
 - **Remove "Stay Blue"** (the Unity heart-rate/biofeedback half — not implemented here).
 - Add a **debug menu** to launch any of the 20 constellations; removable for shipping.
 

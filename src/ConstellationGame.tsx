@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, View, PanResponder, LayoutChangeEvent } from 'react-native';
+import { View, PanResponder, LayoutChangeEvent } from 'react-native';
 import {
   Canvas,
   Group,
@@ -12,10 +12,9 @@ import {
   LinearGradient,
   RadialGradient,
   vec,
-  Text,
-  matchFont,
   useImage,
   RoundedRect,
+  type SkPath,
 } from '@shopify/react-native-skia';
 import {
   useSharedValue,
@@ -45,14 +44,13 @@ const COMPLETE_PAN_MS = 2000;
 const COMPLETE_FADE_MS = 3000;
 const EASE = Easing.inOut(Easing.cubic);
 
-const font = matchFont({
-  fontFamily: Platform.select({
-    ios: 'Helvetica',
-    default: 'sans-serif',
-  }) as string,
-  fontSize: 22,
-  fontWeight: '600',
-});
+// ---- screen-space constants (device pixels, not world units) ----
+const PROGRESS_BAR_W_FRAC = 0.42; // of viewport width
+const PROGRESS_BAR_H = 12;
+const PROGRESS_BAR_BOTTOM_MARGIN = 72; // gap from bottom edge to bar top
+const HAND_SIZE = 54; // tutorial hand sprite, square
+const HAND_HOTSPOT_X = 6; // finger tip offset within the sprite
+const HAND_HOTSPOT_Y = 4;
 
 type Pt = { x: number; y: number };
 
@@ -97,6 +95,9 @@ export default function ConstellationGame({
   progressRef.current = progress;
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
+  // Pending "completing -> done" timer; cleared on unmount so it can't
+  // fire setState after the game is torn down (e.g. user taps Menu mid-completion).
+  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // UI-thread animation drivers (no React re-render).
   // Self-sustaining millisecond clock (value ~= elapsed ms, loops every 10 min).
@@ -110,6 +111,10 @@ export default function ConstellationGame({
     return () => cancelAnimation(clock);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Cancel a pending completion timer on unmount (App.tsx remounts on cKey
+  // change via `key`, so this also covers switching constellations mid-completion).
+  useEffect(() => () => clearTimeout(doneTimer.current ?? undefined), []);
   const camX = useSharedValue(0);
   const camY = useSharedValue(0);
   const camSize = useSharedValue(PLAY_SIZE);
@@ -188,7 +193,10 @@ export default function ConstellationGame({
     const wy = ay + (by - ay) * t;
     const sx = w / 2 + (wx - camX.value) * s;
     const sy = h / 2 - (wy - camY.value) * s;
-    return [{ translateX: sx - 6 }, { translateY: sy - 4 }];
+    return [
+      { translateX: sx - HAND_HOTSPOT_X },
+      { translateY: sy - HAND_HOTSPOT_Y },
+    ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [w, h, cKey]);
   const handOpacity = useDerivedValue(() => (dragging.value ? 0 : 1));
@@ -236,7 +244,10 @@ export default function ConstellationGame({
         easing: EASE,
       });
       completeStart.value = clock.value;
-      setTimeout(() => setPhase('done'), COMPLETE_PAN_MS + COMPLETE_FADE_MS);
+      doneTimer.current = setTimeout(
+        () => setPhase('done'),
+        COMPLETE_PAN_MS + COMPLETE_FADE_MS,
+      );
     } else {
       setProgress(reached);
       const tx = (stars[reached].x + stars[reached + 1].x) / 2;
@@ -246,17 +257,6 @@ export default function ConstellationGame({
     }
   };
 
-  const restart = () => {
-    setProgress(0);
-    setPhase('playing');
-    completeStart.value = 0;
-    if (stars.length >= 2) {
-      camX.value = (stars[0].x + stars[1].x) / 2;
-      camY.value = (stars[0].y + stars[1].y) / 2;
-    }
-    camSize.value = PLAY_SIZE;
-  };
-
   const panResponder = useMemo(
     () =>
       PanResponder.create({
@@ -264,7 +264,7 @@ export default function ConstellationGame({
         onMoveShouldSetPanResponder: () => true,
         onPanResponderGrant: e => {
           if (phaseRef.current !== 'playing') {
-            if (phaseRef.current === 'done') onExit ? onExit() : restart();
+            if (phaseRef.current === 'done') onExit?.();
             return;
           }
           const { locationX, locationY } = e.nativeEvent;
@@ -344,7 +344,7 @@ export default function ConstellationGame({
   );
 
   const connectedPath = useMemo(() => {
-    if (!(progress >= 1)) return null;
+    if (progress < 1) return null;
     let d = '';
     for (let i = 0; i <= progress; i++)
       d += `${i === 0 ? 'M' : 'L'} ${stars[i].x} ${stars[i].y} `;
@@ -368,9 +368,9 @@ export default function ConstellationGame({
   const showHand = phase === 'playing' && progress === 0 && ready;
   const showDrag = phase === 'playing' && ready;
 
-  const barW = w * 0.42;
+  const barW = w * PROGRESS_BAR_W_FRAC;
   const barX = (w - barW) / 2;
-  const barY = h - 72;
+  const barY = h - PROGRESS_BAR_BOTTOM_MARGIN;
   const fillFrac = lastIndex > 0 ? progress / lastIndex : 0;
 
   const halo = (cx: number, cy: number, r: number, rgb: string, a: number) => (
@@ -381,6 +381,29 @@ export default function ConstellationGame({
         colors={[`rgba(${rgb},${a})`, `rgba(${rgb},0)`]}
       />
     </Circle>
+  );
+
+  // A glowing line = a wide faint stroke, a medium stroke, and a bright core,
+  // layered back-to-front. Cheaper than a blur and color-controllable.
+  const glowLayers = [
+    { width: wGlowB, color: glowBColor },
+    { width: wGlowA, color: glowAColor },
+    { width: wCore, color: coreColor },
+  ];
+  const glowPath = (path: SkPath) => (
+    <Group>
+      {glowLayers.map((l, i) => (
+        <Path
+          key={i}
+          path={path}
+          style="stroke"
+          strokeWidth={l.width}
+          strokeCap="round"
+          strokeJoin="round"
+          color={l.color}
+        />
+      ))}
+    </Group>
   );
 
   return (
@@ -394,34 +417,7 @@ export default function ConstellationGame({
 
             <Group transform={worldTransform}>
               {/* connected trace */}
-              {connectedPath && (
-                <Group>
-                  <Path
-                    path={connectedPath}
-                    style="stroke"
-                    strokeWidth={wGlowB}
-                    strokeCap="round"
-                    strokeJoin="round"
-                    color={glowBColor}
-                  />
-                  <Path
-                    path={connectedPath}
-                    style="stroke"
-                    strokeWidth={wGlowA}
-                    strokeCap="round"
-                    strokeJoin="round"
-                    color={glowAColor}
-                  />
-                  <Path
-                    path={connectedPath}
-                    style="stroke"
-                    strokeWidth={wCore}
-                    strokeCap="round"
-                    strokeJoin="round"
-                    color={coreColor}
-                  />
-                </Group>
-              )}
+              {connectedPath && glowPath(connectedPath)}
 
               {/* active drag line (opacity toggled on UI thread) */}
               {showDrag && (
@@ -496,8 +492,8 @@ export default function ConstellationGame({
               image={handImg}
               x={0}
               y={0}
-              width={54}
-              height={54}
+              width={HAND_SIZE}
+              height={HAND_SIZE}
               fit="contain"
             />
           </Group>
@@ -524,16 +520,16 @@ export default function ConstellationGame({
               x={barX}
               y={barY}
               width={barW}
-              height={12}
-              r={6}
+              height={PROGRESS_BAR_H}
+              r={PROGRESS_BAR_H / 2}
               color="rgba(255,255,255,0.12)"
             />
             <RoundedRect
               x={barX}
               y={barY}
-              width={Math.max(12, barW * fillFrac)}
-              height={12}
-              r={6}
+              width={Math.max(PROGRESS_BAR_H, barW * fillFrac)}
+              height={PROGRESS_BAR_H}
+              r={PROGRESS_BAR_H / 2}
               color={MAGENTA}
             />
           </Group>
